@@ -1,0 +1,65 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# IDE
+.idea/
+.trae/
+.vscode/
+
+# Model weights
+*.pt
+*.pth
+*.safetensors
+*.onnx
+
+# Memory banks & caches
+*.npz
+*.npy
+
+# Results & outputs
+score_out/
+
+# YOLO training runs
+runs/
+
+# Generated datasets (YOLO format)
+datasets/
+
+# Original datasets
+normal/
+images/
+oil/
+scratch/
+stain/
+good/
+ground_truth*/
+MVTec/
+Magentic\ Tile/
+MSD/
+
+# Annotations
+pcb_anno/
+
+# Pretrained models
+models/
+
+# Temp logs
+_*.txt
+_*.log
+*.log
+*_log.txt
+
+# Large archives
+*.zip
+*.tar.gz
+*.tar
+*.gz
+
+# Jupyter
+.ipynb_checkpoints/
+
+# OS
+.DS_Store
+Thumbs.db
