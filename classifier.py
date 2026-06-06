@@ -249,6 +249,10 @@ def _compute_auroc(probs: List[float], labels: List[int], defect_idx: int) -> fl
         tpr_prev = tpr
         fpr_prev = fpr
 
+    # Extend the ROC curve to (1, 1)
+    if fpr_prev < 1.0:
+        auroc += (1.0 - fpr_prev) * (1.0 + tpr_prev) / 2
+
     return auroc
 
 

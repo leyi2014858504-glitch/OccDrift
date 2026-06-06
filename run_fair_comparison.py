@@ -82,9 +82,9 @@ def gt_mask_to_boxes(mask: np.ndarray, min_area: int = 16) -> List[Tuple]:
 def box_iou(b1: Tuple, b2: Tuple) -> float:
     x1 = max(b1[0], b2[0]); y1 = max(b1[1], b2[1])
     x2 = min(b1[2], b2[2]); y2 = min(b1[3], b2[3])
-    inter = max(0, x2 - x1) * max(0, y2 - y1)
-    a1 = (b1[2] - b1[0]) * (b1[3] - b1[1])
-    a2 = (b2[2] - b2[0]) * (b2[3] - b2[1])
+    inter = max(0, x2 - x1 + 1) * max(0, y2 - y1 + 1)
+    a1 = (b1[2] - b1[0] + 1) * (b1[3] - b1[1] + 1)
+    a2 = (b2[2] - b2[0] + 1) * (b2[3] - b2[1] + 1)
     return inter / (a1 + a2 - inter + 1e-8)
 
 
@@ -459,7 +459,8 @@ def run_comparison(
             H_orig, W_orig = rgb.shape[:2]
             rgb_r = resize_image(rgb)
             H_r, W_r = rgb_r.shape[:2]
-            scale = H_r / H_orig
+            scale_x = W_r / W_orig
+            scale_y = H_r / H_orig
 
             gt_path = gt_dir / img_path.name.replace(info["ext"], ".png") if gt_dir else None
             gt_mask = cv2.imread(str(gt_path), 0) if (gt_path and gt_path.exists()) else None
@@ -495,6 +496,8 @@ def run_comparison(
                 "fn": fn_a,
                 "img_score": img_score,
                 "boxes": [b for b in boxes_a],
+                "box_scores": scores_a,
+                "box_labels": labels_a,
             })
 
             # System B: DCLP + drift → boxes
@@ -519,6 +522,8 @@ def run_comparison(
                 "fn": fn_b,
                 "info": info_b,
                 "boxes": [b for b in boxes_b],
+                "box_scores": scores_b,
+                "box_labels": labels_b,
             })
 
             # System C: PatchCore boxes + drift/Otsu filter
@@ -539,6 +544,8 @@ def run_comparison(
                 "fn": fn_c,
                 "info": info_c,
                 "boxes": [b for b in boxes_c],
+                "box_scores": scores_c,
+                "box_labels": labels_c,
             })
 
             # System D: YOLO V11N
@@ -548,23 +555,23 @@ def run_comparison(
                     boxes_d = []
                     for b in boxes_d_raw:
                         boxes_d.append({
-                            "x1": int(b["x1"] * scale),
-                            "y1": int(b["y1"] * scale),
-                            "x2": int(b["x2"] * scale),
-                            "y2": int(b["y2"] * scale),
+                            "x1": int(b["x1"] * scale_x),
+                            "y1": int(b["y1"] * scale_y),
+                            "x2": int(b["x2"] * scale_x),
+                            "y2": int(b["y2"] * scale_y),
                             "conf": b["conf"],
                         })
-                elif yolo_model is not None:
-                    boxes_d_raw = yolo_generate_boxes(str(img_path), yolo_model)
-                    boxes_d = []
-                    for b in boxes_d_raw:
-                        boxes_d.append({
-                            "x1": int(b["x1"] * scale),
-                            "y1": int(b["y1"] * scale),
-                            "x2": int(b["x2"] * scale),
-                            "y2": int(b["y2"] * scale),
-                            "conf": b["conf"],
-                        })
+                    elif yolo_model is not None:
+                        boxes_d_raw = yolo_generate_boxes(str(img_path), yolo_model)
+                        boxes_d = []
+                        for b in boxes_d_raw:
+                            boxes_d.append({
+                                "x1": int(b["x1"] * scale_x),
+                                "y1": int(b["y1"] * scale_y),
+                                "x2": int(b["x2"] * scale_x),
+                                "y2": int(b["y2"] * scale_y),
+                                "conf": b["conf"],
+                            })
                 else:
                     boxes_d = []
                 tp_d, fp_d, fn_d, scores_d, labels_d = match_boxes_with_scores(
@@ -580,6 +587,8 @@ def run_comparison(
                     "fp": len(fp_d),
                     "fn": fn_d,
                     "boxes": [b for b in boxes_d],
+                    "box_scores": scores_d,
+                    "box_labels": labels_d,
                 })
 
             yolo_info = f" D:{len(boxes_d)}boxes" if (use_yolo and boxes_d is not None) else ""
@@ -626,22 +635,14 @@ def run_comparison(
             n_pred = r["n_pred"]
             if n_pred < 2:
                 continue
-            tp = r["tp"]
-            fp = r["fp"]
-            if tp == 0 or fp == 0:
+            labels = r.get("box_labels", [])
+            scores = r.get("box_scores", [])
+            if len(labels) != len(scores) or len(labels) < 2:
                 continue
-            y = [1]*tp + [0]*fp
-            scores = []
-            info = r.get("info", {})
-            if "boxes" in info:
-                for b in info["boxes"]:
-                    scores.append(b.get(score_key, b.get("conf", 0)))
-            else:
-                scores = [1.0]*tp + [0.0]*fp
-            if len(scores) != len(y) or len(set(y)) < 2:
+            if len(set(labels)) < 2:
                 continue
             try:
-                aurocs.append(roc_auc_score(y, scores))
+                aurocs.append(roc_auc_score(labels, scores))
             except:
                 pass
         return np.mean(aurocs) if aurocs else 0.0

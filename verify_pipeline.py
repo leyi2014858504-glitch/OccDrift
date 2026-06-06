@@ -275,7 +275,7 @@ def max_gap_threshold(scores: np.ndarray, min_boxes: int = 2) -> float:
     if len(gaps) == 0:
         return float(sorted_s[0]) if len(sorted_s) > 0 else 0.0
 
-    gap_idx = int(np.argmax(gaps))
+    gap_idx = int(np.argmax(-gaps))  # gaps are negative (descending sort); -gaps finds largest |gap|
     thr = float((sorted_s[gap_idx] + sorted_s[gap_idx + 1]) / 2.0)
     return thr
 
@@ -1394,6 +1394,14 @@ def verify_boxes(
         global_box_threshold = embedding_drift_threshold
     if global_image_threshold is None and image_gate_threshold is not None:
         global_image_threshold = image_gate_threshold
+
+    # Early validation: normal_calibrated mode requires an explicit box threshold
+    if threshold_mode == "normal_calibrated" and global_box_threshold is None:
+        raise ValueError(
+            "threshold_mode='normal_calibrated' requires --global-box-threshold to be set. "
+            "Run with --threshold-mode spread_mad or --threshold-mode relative_excess "
+            "for a fully unsupervised alternative."
+        )
 
     if use_embedding:
         threshold_info = resolve_embedding_thresholds(
