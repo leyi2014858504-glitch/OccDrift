@@ -561,17 +561,17 @@ def run_comparison(
                             "y2": int(b["y2"] * scale_y),
                             "conf": b["conf"],
                         })
-                    elif yolo_model is not None:
-                        boxes_d_raw = yolo_generate_boxes(str(img_path), yolo_model)
-                        boxes_d = []
-                        for b in boxes_d_raw:
-                            boxes_d.append({
-                                "x1": int(b["x1"] * scale_x),
-                                "y1": int(b["y1"] * scale_y),
-                                "x2": int(b["x2"] * scale_x),
-                                "y2": int(b["y2"] * scale_y),
-                                "conf": b["conf"],
-                            })
+                elif yolo_model is not None:
+                    boxes_d_raw = yolo_generate_boxes(str(img_path), yolo_model)
+                    boxes_d = []
+                    for b in boxes_d_raw:
+                        boxes_d.append({
+                            "x1": int(b["x1"] * scale_x),
+                            "y1": int(b["y1"] * scale_y),
+                            "x2": int(b["x2"] * scale_x),
+                            "y2": int(b["y2"] * scale_y),
+                            "conf": b["conf"],
+                        })
                 else:
                     boxes_d = []
                 tp_d, fp_d, fn_d, scores_d, labels_d = match_boxes_with_scores(
