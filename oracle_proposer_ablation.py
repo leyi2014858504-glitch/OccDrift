@@ -190,6 +190,8 @@ for defect_type in ["oil", "scratch", "stain"]:
     clf = ClassifierInference.from_pretrained()
     results = []
     all_gt_drifts = []
+    per_image_recalls = []    # per-image Otsu Recall (for images with >= 2 GT boxes)
+    per_image_single = 0      # count of images with only 1 GT box (Otsu impossible)
     t0 = time.time()
 
     for i, img_path in enumerate(images):
@@ -219,13 +221,16 @@ for defect_type in ["oil", "scratch", "stain"]:
             scored.append({"x1": x1, "y1": y1, "x2": x2, "y2": y2, "drift_score": dr["drift_score"]})
             all_gt_drifts.append(dr["drift_score"])
 
-        # Otsu filter
+        # Otsu filter (per-image)
         drifts_arr = np.array([b["drift_score"] for b in scored])
         if len(drifts_arr) >= 2:
             thr = _otsu_threshold(drifts_arr)
             kept = [b for b in scored if b["drift_score"] >= thr]
+            # Per-image Otsu Recall: fraction of GT boxes preserved
+            per_image_recalls.append(len(kept) / len(scored))
         else:
             kept = scored
+            per_image_single += 1
 
         # Match kept boxes against GT (self-match)
         matched_gt = set()
@@ -266,10 +271,20 @@ for defect_type in ["oil", "scratch", "stain"]:
     out.append(f"    p50={np.percentile(all_gt_drifts,50):.6f}  p75={np.percentile(all_gt_drifts,75):.6f}")
     out.append(f"    max={all_gt_drifts.max():.6f}  mean={all_gt_drifts.mean():.6f}")
     out.append(f"")
+    out.append(f"  Per-image Otsu Recall distribution ({len(per_image_recalls)} images with >=2 GT boxes; skipped {per_image_single} with 1 GT):")
+    recalls_arr = np.array(per_image_recalls)
+    out.append(f"    min={recalls_arr.min():.3f}  p25={np.percentile(recalls_arr,25):.3f}")
+    out.append(f"    p50={np.percentile(recalls_arr,50):.3f}  p75={np.percentile(recalls_arr,75):.3f}")
+    out.append(f"    max={recalls_arr.max():.3f}  mean={recalls_arr.mean():.3f}")
+    out.append(f"    Recall=0.0: {(recalls_arr==0).sum()} images (Otsu rejects all boxes)")
+    out.append(f"    Recall=1.0: {(recalls_arr==1.0).sum()} images (Otsu keeps all boxes)")
+    out.append(f"    Recall>=0.8: {(recalls_arr>=0.8).sum()} images (Otsu preserves >=80% GT boxes)")
+    out.append(f"")
     out.append(f"  Interpretation:")
-    out.append(f"    Recall={rec:.3f}: {rec*100:.1f}% of GT boxes have drift >= Otsu threshold")
+    out.append(f"    Aggregate Recall={rec:.3f}: {rec*100:.1f}% of GT boxes have drift >= Otsu threshold")
+    out.append(f"    Median per-image Recall={np.median(recalls_arr):.3f}: typical image retains this fraction of GT boxes")
     out.append(f"    If Recall~1.0 and FP~0 → drift signal perfect, bottleneck is proposer")
-    out.append(f"    If Recall<1.0 → drift itself misses some defects")
+    out.append(f"    If Recall<1.0 → drift itself misses some defects (diffuse/stain-like)")
 
 report = "\n".join(out)
 os.makedirs(FROM / "score_out", exist_ok=True)
