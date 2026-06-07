@@ -28,7 +28,7 @@ from verify_pipeline import occlude_median_fill, drift_score
 
 IOU_THR = 0.2
 MAX_SIDE = 1200
-MAX_IMAGES = 200
+MAX_IMAGES = 400
 
 
 # ---------------------------------------------------------------------------
@@ -343,6 +343,23 @@ if __name__ == "__main__":
         FROM / "Magentic Tile" / "MT_Free" / "Imgs",
         collect_mt_test_images(["Break", "Crack", "Fray", "Uneven"]),
     ))
+
+    # MSD screen defects — same PatchCore bank (shared "good" directory)
+    def collect_msd_test_images(img_dir, gt_dir):
+        img_dir = FROM / img_dir
+        gt_dir = FROM / gt_dir
+        images = []
+        for p in sorted(img_dir.glob("*.jpg")) + sorted(img_dir.glob("*.png")):
+            gt = gt_dir / (p.stem + ".png")
+            images.append((p, str(gt) if gt.exists() else None))
+        return images
+
+    pc_bank = FROM / "score_out" / "_pcbank_msd.npz"
+    normal_good = FROM / "good"
+
+    datasets.append(("msd_oil",    pc_bank, normal_good, collect_msd_test_images("oil",     "ground_truth_2")))
+    datasets.append(("msd_scratch", pc_bank, normal_good, collect_msd_test_images("scratch", "ground_truth_1")))
+    datasets.append(("msd_stain",   pc_bank, normal_good, collect_msd_test_images("stain",   "test/ground_truth")))
 
     for name, cache_path, normal_dir, test_images in datasets:
         try:
