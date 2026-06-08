@@ -12,7 +12,7 @@ from typing import Dict, List, Tuple
 
 import numpy as np
 import cv2
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import roc_auc_score, average_precision_score
 
 
 class Tee:
@@ -52,7 +52,7 @@ except ImportError:
 FROM = Path(__file__).parent
 MAX_SIDE = 1200
 DCLP_MAX_BOXES = 15
-IOU_THR = 0.2
+IOU_THR = 0.5
 
 DEFECT_TYPES = {
     "oil":     {"img_dir": "oil",     "gt_dir": "ground_truth_2", "prefix": "Oil_", "ext": ".jpg"},
@@ -652,6 +652,29 @@ def run_comparison(
     box_auroc_c = compute_per_image_auroc(results_c, "drift_score")
     box_auroc_d = compute_per_image_auroc(results_d, "conf") if results_d else 0.0
 
+    # mAP@50: per-image Average Precision at IoU=0.5
+    def compute_mAP(results):
+        aps = []
+        for r in results:
+            labels = r.get("box_labels", [])
+            scores = r.get("box_scores", [])
+            if len(labels) != len(scores) or len(labels) == 0:
+                aps.append(0.0)
+                continue
+            if len(set(labels)) < 2:
+                aps.append(1.0 if all(v == 1 for v in labels) else 0.0)
+                continue
+            try:
+                aps.append(average_precision_score(labels, scores))
+            except:
+                aps.append(0.0)
+        return np.mean(aps) if aps else 0.0
+
+    mAP50_a = compute_mAP(results_a)
+    mAP50_b = compute_mAP(results_b)
+    mAP50_c = compute_mAP(results_c)
+    mAP50_d = compute_mAP(results_d) if results_d else 0.0
+
     # Per-defect-type detail
     oil_a = [r for r in results_a if "Oil_" in r["image"]]
     oil_b = [r for r in results_b if "Oil_" in r["image"]]
@@ -679,19 +702,19 @@ def run_comparison(
     lines.append("")
 
     lines.append(f"{'─'*75}")
-    lines.append(f"  BOX-LEVEL COMPARISON @ IoU={IOU_THR}")
+    lines.append(f"  BOX-LEVEL COMPARISON @ IoU={IOU_THR} (F1@IoU={IOU_THR}, mAP@{int(IOU_THR*100)})")
     lines.append(f"{'─'*75}")
-    lines.append(f"  {'System':<25} {'TP':>5} {'FP':>5} {'FN':>5} {'Prec':>7} {'Recall':>7} {'F1':>7} {'Cost100':>8}")
-    lines.append(f"  {'-'*70}")
+    lines.append(f"  {'System':<25} {'TP':>5} {'FP':>5} {'FN':>5} {'Prec':>7} {'Recall':>7} {'F1':>7} {'mAP@50':>7} {'Cost100':>8}")
+    lines.append(f"  {'-'*78}")
     lines.append(f"  {'A: PatchCore heatmap':<25} {m_a['tp']:>5d} {m_a['fp']:>5d} {m_a['fn']:>5d} "
-                 f"{m_a['precision']:>7.3f} {m_a['recall']:>7.3f} {m_a['f1']:>7.3f} {m_a['cost100']:>8.1f}")
+                 f"{m_a['precision']:>7.3f} {m_a['recall']:>7.3f} {m_a['f1']:>7.3f} {mAP50_a:>7.4f} {m_a['cost100']:>8.1f}")
     lines.append(f"  {'B: DCLP + drift':<25} {m_b['tp']:>5d} {m_b['fp']:>5d} {m_b['fn']:>5d} "
-                 f"{m_b['precision']:>7.3f} {m_b['recall']:>7.3f} {m_b['f1']:>7.3f} {m_b['cost100']:>8.1f}")
+                 f"{m_b['precision']:>7.3f} {m_b['recall']:>7.3f} {m_b['f1']:>7.3f} {mAP50_b:>7.4f} {m_b['cost100']:>8.1f}")
     lines.append(f"  {'C: PatchCore + drift/Otsu':<25} {m_c['tp']:>5d} {m_c['fp']:>5d} {m_c['fn']:>5d} "
-                 f"{m_c['precision']:>7.3f} {m_c['recall']:>7.3f} {m_c['f1']:>7.3f} {m_c['cost100']:>8.1f}")
+                 f"{m_c['precision']:>7.3f} {m_c['recall']:>7.3f} {m_c['f1']:>7.3f} {mAP50_c:>7.4f} {m_c['cost100']:>8.1f}")
     if use_yolo:
         lines.append(f"  {'D: YOLO V11N':<25} {m_d['tp']:>5d} {m_d['fp']:>5d} {m_d['fn']:>5d} "
-                     f"{m_d['precision']:>7.3f} {m_d['recall']:>7.3f} {m_d['f1']:>7.3f} {m_d['cost100']:>8.1f}")
+                     f"{m_d['precision']:>7.3f} {m_d['recall']:>7.3f} {m_d['f1']:>7.3f} {mAP50_d:>7.4f} {m_d['cost100']:>8.1f}")
     lines.append("")
 
     lines.append(f"{'─'*75}")

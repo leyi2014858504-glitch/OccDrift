@@ -79,7 +79,7 @@ def box_iou(b1: Tuple, b2: Tuple) -> float:
     return inter / (a1 + a2 - inter + 1e-8)
 
 
-def match_boxes(pred_boxes: List[Dict], gt_boxes: List[Tuple], iou_thr=0.2):
+def match_boxes(pred_boxes: List[Dict], gt_boxes: List[Tuple], iou_thr=0.5):
     if not gt_boxes:
         return set(), set(range(len(pred_boxes))), 0
     if not pred_boxes:
@@ -186,7 +186,7 @@ def eval_one_image(img_path: str, gt_path: str, classifier: ClassifierInference,
 
     feat_base = classifier.extract_features_multi(rgb, active_layers)
     H, W = rgb.shape[:2]
-    tp_set, fp_set, fn_count = match_boxes(raw_boxes, gt_boxes, iou_thr=0.2)
+    tp_set, fp_set, fn_count = match_boxes(raw_boxes, gt_boxes, iou_thr=0.5)
     n_gt = len(gt_boxes)
 
     results: List[Dict] = []
@@ -317,7 +317,7 @@ def run_threshold_mode_eval(
             proposal_skew_threshold=proposal_skew_threshold,
             verbose=False,
         )
-        tp_set, fp_set, fn = match_boxes(kept, gt_boxes, iou_thr=0.2)
+        tp_set, fp_set, fn = match_boxes(kept, gt_boxes, iou_thr=0.5)
         tp_total += len(tp_set)
         fp_total += len(fp_set)
         fn_total += fn
