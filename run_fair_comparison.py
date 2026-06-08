@@ -88,7 +88,7 @@ def box_iou(b1: Tuple, b2: Tuple) -> float:
     return inter / (a1 + a2 - inter + 1e-8)
 
 
-def match_boxes(pred_boxes, gt_boxes, iou_thr=0.2):
+def match_boxes(pred_boxes, gt_boxes, iou_thr=0.5):
     tp_set = set()
     matched_gt = set()
     for pi, pb in enumerate(pred_boxes):
@@ -111,7 +111,7 @@ def match_boxes(pred_boxes, gt_boxes, iou_thr=0.2):
     return tp_set, fp_set, fn
 
 
-def match_boxes_with_scores(pred_boxes, gt_boxes, iou_thr=0.2, score_key="conf"):
+def match_boxes_with_scores(pred_boxes, gt_boxes, iou_thr=0.5, score_key="conf"):
     """Returns (tp_set, fp_set, fn, box_scores, box_labels) for AUROC computation."""
     tp_set = set()
     matched_gt = set()
