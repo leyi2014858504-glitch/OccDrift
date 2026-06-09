@@ -88,6 +88,30 @@ def box_iou(b1: Tuple, b2: Tuple) -> float:
     return inter / (a1 + a2 - inter + 1e-8)
 
 
+def _greedy_nms(boxes: List[Dict], iou_thr: float) -> List[Dict]:
+    """Greedy NMS: keeps highest-score box, suppresses overlapping ones."""
+    if len(boxes) <= 1:
+        return boxes
+    idx_sorted = sorted(
+        range(len(boxes)),
+        key=lambda i: boxes[i].get("score", boxes[i].get("conf", boxes[i].get("drift_score", 0.0))),
+        reverse=True,
+    )
+    keep = []
+    for i in idx_sorted:
+        b = boxes[i]
+        pt = (b["x1"], b["y1"], b["x2"], b["y2"])
+        suppressed = False
+        for k in keep:
+            kt = (boxes[k]["x1"], boxes[k]["y1"], boxes[k]["x2"], boxes[k]["y2"])
+            if box_iou(pt, kt) >= iou_thr:
+                suppressed = True
+                break
+        if not suppressed:
+            keep.append(i)
+    return [boxes[i] for i in sorted(keep)]
+
+
 def match_boxes(pred_boxes, gt_boxes, iou_thr=0.5):
     tp_set = set()
     matched_gt = set()
@@ -150,6 +174,7 @@ def patchcore_generate_boxes(
     screen_mask: np.ndarray,
     percentile: float = 97.0,
     max_boxes: int = 15,
+    nms_iou: float = 0.3,
 ) -> List[Dict]:
     boxes = anomaly_map_to_boxes(
         amap, (rgb_resized.shape[0], rgb_resized.shape[1]),
@@ -163,6 +188,11 @@ def patchcore_generate_boxes(
         cy = np.clip(cy, 0, screen_mask.shape[0] - 1)
         if screen_mask[cy, cx] > 0:
             filtered.append(b)
+
+    # NMS: suppress fragmented boxes for the same defect
+    if nms_iou > 0 and len(filtered) > 1:
+        filtered = _greedy_nms(filtered, nms_iou)
+
     return filtered
 
 
