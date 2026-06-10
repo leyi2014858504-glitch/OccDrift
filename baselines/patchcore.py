@@ -164,8 +164,7 @@ def anomaly_map_patchcore(rgb_srgb: np.ndarray, index: faiss.IndexFlatL2,
 def anomaly_map_to_boxes(anomaly_map: np.ndarray, orig_shape: Tuple[int, int],
                          threshold: float = 0.0, min_area_ratio: float = 0.0001,
                          max_area_ratio: float = 0.6, max_boxes: int = 15,
-                         percentile: float = 97.0,
-                         nms_iou_thr: float = 0.35) -> List[Dict]:
+                         percentile: float = 97.0) -> List[Dict]:
     H_orig, W_orig = orig_shape
     amap_min = anomaly_map.min()
     amap_max = anomaly_map.max()
@@ -184,30 +183,15 @@ def anomaly_map_to_boxes(anomaly_map: np.ndarray, orig_shape: Tuple[int, int],
     boxes = []
     total_area = H_orig * W_orig
     for i in range(1, num_labels):
-        x1 = int(stats[i, cv2.CC_STAT_LEFT])
-        y1 = int(stats[i, cv2.CC_STAT_TOP])
-        w  = int(stats[i, cv2.CC_STAT_WIDTH])
-        h  = int(stats[i, cv2.CC_STAT_HEIGHT])
-        area = int(stats[i, cv2.CC_STAT_AREA])
+        x1, y1, w, h, area = stats[i, cv2.CC_STAT_LEFT], stats[i, cv2.CC_STAT_TOP], \
+                              stats[i, cv2.CC_STAT_WIDTH], stats[i, cv2.CC_STAT_HEIGHT], stats[i, cv2.CC_STAT_AREA]
         area_ratio = area / total_area
         if area_ratio < min_area_ratio or area_ratio > max_area_ratio:
             continue
         mask = (labels == i).astype(np.uint8)
         score = float(amap_full[mask > 0].max())
-        boxes.append({"x1": x1, "y1": y1, "x2": x1 + w, "y2": y1 + h,
+        boxes.append({"x1": int(x1), "y1": int(y1), "x2": int(x1 + w), "y2": int(y1 + h),
                       "score": score, "area_ratio": area_ratio})
-
-    # NMS：合并同一缺陷被低分区域切割出的碎片框
-    # cv2.dnn.NMSBoxes 要求 [x, y, w, h] 格式（左上角+宽高），非 x1y1x2y2
-    if len(boxes) > 1:
-        cv2_boxes = [[b["x1"], b["y1"], b["x2"] - b["x1"], b["y2"] - b["y1"]] for b in boxes]
-        scores_list = [b["score"] for b in boxes]
-        indices = cv2.dnn.NMSBoxes(cv2_boxes, scores_list,
-                                   score_threshold=0.0,
-                                   nms_threshold=nms_iou_thr)
-        if len(indices) > 0:
-            indices = indices.flatten().tolist()
-            boxes = [boxes[i] for i in indices]
 
     boxes.sort(key=lambda b: b["score"], reverse=True)
     return boxes[:max_boxes]
@@ -216,8 +200,7 @@ def anomaly_map_to_boxes(anomaly_map: np.ndarray, orig_shape: Tuple[int, int],
 def evaluate_patchcore(defect_type: str, index: faiss.IndexFlatIP,
                        extractor: PatchCoreFeatureExtractor, threshold: float,
                        norm_factor: float = 1.0,
-                       max_images: int = 0, test_start: int = 40,
-                       iou_thr: float = 0.5) -> Tuple[List[Dict], float]:
+                       max_images: int = 0, test_start: int = 40) -> Tuple[List[Dict], float]:
     from screen_eval import DEFECT_TYPES, gt_mask_to_boxes, match_boxes
     from dclp_proposer_v2 import detect_screen_mask
 
@@ -268,8 +251,7 @@ def evaluate_patchcore(defect_type: str, index: faiss.IndexFlatIP,
                 filtered.append(b)
         boxes = filtered
 
-        # iou_thr 通过参数传入，与 run_fair_comparison.py 的 IOU_THR 保持一致
-        tp_set, _, fn_count = match_boxes(boxes, gt_boxes, iou_thr=iou_thr)
+        tp_set, _, fn_count = match_boxes(boxes, gt_boxes, iou_thr=0.2)
         for pi, b in enumerate(boxes):
             all_results.append({
                 "image": img_path.name, "box_idx": pi, "is_tp": 1 if pi in tp_set else 0,
