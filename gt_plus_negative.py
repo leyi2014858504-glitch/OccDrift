@@ -36,7 +36,7 @@ from classifier import ClassifierInference
 from verify_pipeline import occlude_median_fill, drift_score, otsu_threshold
 
 # ── Constants ────────────────────────────────────────────────────────────────
-IOU_THR = 0.2          # IoU threshold for TP matching
+IOU_THR = 0.5          # IoU threshold for TP matching
 NEG_IOU_MAX = 0.1       # max IoU with GT for a negative box to be valid
 MAX_SIDE = 1200         # max image side after resize
 MIN_BOX_AREA = 16       # min connected-component area for GT mask → box
@@ -239,8 +239,9 @@ if __name__ == "__main__":
 
     # (defect_name, image_directory, ground_truth_mask_directory)
     DEFECTS = [
-        ("oil",     "oil",     "ground_truth_2"),   # Oil_*.jpg  ↔  ground_truth_2/*.png
-        ("scratch", "scratch", "ground_truth_1"),   # Scr_*.jpg  ↔  ground_truth_1/*.png
+        ("oil",     "oil",     "ground_truth_2"),      # Oil_*.jpg  ↔  ground_truth_2/*.png
+        ("scratch", "scratch", "ground_truth_1"),      # Scr_*.jpg  ↔  ground_truth_1/*.png
+        ("stain",   "stain",   "test/ground_truth"),   # Sta_*.jpg  ↔  test/ground_truth/*.png
     ]
 
     for name, img_dir, mask_dir in DEFECTS:
