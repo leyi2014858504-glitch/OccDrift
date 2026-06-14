@@ -43,6 +43,11 @@ MIN_BOX_AREA = 16       # min connected-component area for GT mask → box
 NEG_BOX_MIN = 40        # min negative box side length
 NEG_BOX_MAX = 200       # max negative box side length
 
+# ── Drift metric modes ──────────────────────────────────────────────────────
+# "cosine": 1 - cos(feat_base, feat_occ)   — angular distance (current)
+# "l2":     ||feat_base - feat_occ||_2     — raw Euclidean distance
+DRIFT_MODES = ["cosine", "l2"]
+
 # ── Utility functions ────────────────────────────────────────────────────────
 
 def resize_image(rgb, ms=MAX_SIDE):
@@ -104,7 +109,7 @@ def match_boxes(pred, gt, iou_thr=IOU_THR):
 
 # ── Core experiment ──────────────────────────────────────────────────────────
 
-def run(name, img_dir, mask_dir, neg_ratios):
+def run(name, img_dir, mask_dir, neg_ratios, drift_mode="cosine"):
     """Run GT+negative ablation on one defect category.
 
     Args:
@@ -112,9 +117,10 @@ def run(name, img_dir, mask_dir, neg_ratios):
         img_dir:     path to test images
         mask_dir:    path to GT binary masks
         neg_ratios:  list of ints, #negative boxes per GT box (0 = pure GT)
+        drift_mode:  "cosine" or "l2"
     """
     print(f"\n{'='*60}", flush=True)
-    print(f"  GT+NEGATIVE ABLATION: {name}", flush=True)
+    print(f"  GT+NEGATIVE ABLATION: {name}  [drift={drift_mode}]", flush=True)
     print(f"{'='*60}", flush=True)
 
     t0 = time.time()
@@ -149,12 +155,14 @@ def run(name, img_dir, mask_dir, neg_ratios):
 
             feat_base = clf.extract_feature(rgb_r, "avgpool")
 
+            _dscore_key = "drift_score" if drift_mode == "cosine" else "l2_drift"
+
             # Pre-compute drift scores for all GT boxes
             gt_drifts = []
             for (x1, y1, x2, y2) in gt_boxes:
                 occ = occlude_median_fill(rgb_r, x1, y1, x2, y2)
                 d = drift_score(feat_base, clf.extract_feature(occ, "avgpool"), mode="cosine")
-                gt_drifts.append(d["drift_score"])
+                gt_drifts.append(d[_dscore_key])
 
             for neg_per_gt in neg_ratios:
                 n_neg = neg_per_gt * n_gt
@@ -175,7 +183,7 @@ def run(name, img_dir, mask_dir, neg_ratios):
                     for (x1, y1, x2, y2) in neg_boxes:
                         occ = occlude_median_fill(rgb_r, x1, y1, x2, y2)
                         d = drift_score(feat_base, clf.extract_feature(occ, "avgpool"), mode="cosine")
-                        neg_drifts.append(d["drift_score"])
+                        neg_drifts.append(d[_dscore_key])
                     boxes = (
                         [{"x1": b[0], "y1": b[1], "x2": b[2], "y2": b[3],
                           "drift_score": gt_drifts[i]}
@@ -229,7 +237,7 @@ def run(name, img_dir, mask_dir, neg_ratios):
 
     report = "\n".join(lines)
     print(report, flush=True)
-    (FROM / "score_out" / f"gt_negative_{name}.txt").write_text(report)
+    (FROM / "score_out" / f"gt_negative_{name}_{drift_mode}.txt").write_text(report)
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 
@@ -245,11 +253,12 @@ if __name__ == "__main__":
     ]
 
     for name, img_dir, mask_dir in DEFECTS:
-        try:
-            run(name, img_dir, mask_dir, NEG_RATIOS)
-        except Exception as e:
-            print(f"  FAILED {name}: {e}", flush=True)
-            import traceback
-            traceback.print_exc()
+        for dm in DRIFT_MODES:
+            try:
+                run(name, img_dir, mask_dir, NEG_RATIOS, drift_mode=dm)
+            except Exception as e:
+                print(f"  FAILED {name} [{dm}]: {e}", flush=True)
+                import traceback
+                traceback.print_exc()
 
     print("\n  ALL DONE", flush=True)
