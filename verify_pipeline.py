@@ -995,9 +995,13 @@ def detect_drift_polarity(
 ) -> dict:
     """Auto-detect drift direction for the current image.
 
-    Compares median drift of proposal boxes vs. random reference boxes:
+    Compares mean drift of proposal boxes vs. random reference boxes:
       - polarity = +1  → high-drift = defect  (normal case: oil/scratch)
       - polarity = -1  → low-drift  = defect  (flipped case: stain)
+
+    Uses mean rather than median so that true-positive outliers
+    (1-2 high-drift defects among mostly low-drift false positives)
+    can pull the group statistic in the correct direction.
 
     Args:
         proposal_drifts: drift values of candidate boxes  [N]
@@ -1005,7 +1009,7 @@ def detect_drift_polarity(
         min_samples:     minimum samples required per group
 
     Returns:
-        dict with polarity, confidence, med_proposal, med_ref, reason
+        dict with polarity, confidence, mean_proposal, mean_ref, reason
     """
     proposal_drifts = np.asarray(proposal_drifts, dtype=np.float64).reshape(-1)
     ref_drifts = np.asarray(ref_drifts, dtype=np.float64).reshape(-1)
@@ -1014,20 +1018,20 @@ def detect_drift_polarity(
         return {
             "polarity": +1,
             "confidence": 0.0,
-            "med_proposal": float(np.median(proposal_drifts)) if len(proposal_drifts) > 0 else 0.0,
-            "med_ref": float(np.median(ref_drifts)) if len(ref_drifts) > 0 else 0.0,
+            "mean_proposal": float(np.mean(proposal_drifts)) if len(proposal_drifts) > 0 else 0.0,
+            "mean_ref": float(np.mean(ref_drifts)) if len(ref_drifts) > 0 else 0.0,
             "reason": "insufficient_samples",
         }
 
-    med_proposal = float(np.median(proposal_drifts))
-    med_ref = float(np.median(ref_drifts))
+    mean_proposal = float(np.mean(proposal_drifts))
+    mean_ref = float(np.mean(ref_drifts))
 
     # Normalise separation by combined MAD as scale
     combined = np.concatenate([proposal_drifts, ref_drifts])
     scale = float(np.median(np.abs(combined - np.median(combined)))) + 1e-9
-    confidence = float(abs(med_proposal - med_ref) / scale)
+    confidence = float(abs(mean_proposal - mean_ref) / scale)
 
-    if med_proposal >= med_ref:
+    if mean_proposal >= mean_ref:
         polarity = +1
         reason = "proposal_higher"
     else:
@@ -1037,8 +1041,8 @@ def detect_drift_polarity(
     return {
         "polarity": polarity,
         "confidence": confidence,
-        "med_proposal": med_proposal,
-        "med_ref": med_ref,
+        "mean_proposal": mean_proposal,
+        "mean_ref": mean_ref,
         "reason": reason,
     }
 
@@ -1516,8 +1520,8 @@ def verify_boxes(
                 print(f"  [Polarity] polarity={pinfo.get('polarity','?')} "
                       f"confidence={pinfo.get('confidence',0):.3f} "
                       f"reason={pinfo.get('reason','NA')} "
-                      f"med_proposal={pinfo.get('med_proposal',0):.6f} "
-                      f"med_ref={pinfo.get('med_ref',0):.6f}")
+                      f"mean_proposal={pinfo.get('mean_proposal',0):.6f} "
+                      f"mean_ref={pinfo.get('mean_ref',0):.6f}")
             if threshold_mode == "in_image_reference":
                 ref_stats = threshold_info.get("reference_stats") or {}
                 proposal_stats = threshold_info.get("proposal_stats") or {}
