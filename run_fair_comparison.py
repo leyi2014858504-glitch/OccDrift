@@ -41,6 +41,7 @@ from classifier import ClassifierInference
 from verify_pipeline import (
     occlude_median_fill, drift_score, otsu_threshold,
     otsu_threshold_with_variance, spatial_clustering_gate,
+    detect_drift_polarity,
 )
 
 try:
@@ -208,13 +209,14 @@ def dclp_drift_generate_boxes(
     otsu_var_ratio_threshold: float = 0.3,
     spatial_cluster_threshold: float = 0.2,
     use_triple_gate: bool = False,
+    use_polarity_flip: bool = False,
     verbose: bool = False,
 ) -> Tuple[List[Dict], Dict]:
     _, raw_boxes = dclp_proposer(
         rgb_resized, max_boxes=DCLP_MAX_BOXES, use_screen_mask=True, random_state=42,
     )
     if not raw_boxes:
-        return [], {"n_raw": 0, "n_kept": 0}
+        return [], {"n_raw": 0, "n_kept": 0, "polarity": 0, "polarity_info": {}}
 
     feat_base = classifier.extract_feature(rgb_resized, "avgpool")
     H, W = rgb_resized.shape[:2]
@@ -231,26 +233,54 @@ def dclp_drift_generate_boxes(
 
     all_drifts = np.array(all_drifts, dtype=np.float64)
 
-    if len(all_drifts) < 2:
-        kept = raw_boxes if all_drifts[0] > drift_threshold else []
-        info = {"n_raw": len(raw_boxes), "n_kept": len(kept), "threshold": drift_threshold}
+    # ── Adaptive polarity detection ──
+    polarity = +1
+    polarity_info = {"polarity": +1, "reason": "disabled"}
+    ref_median = 0.0
+    if use_polarity_flip and len(all_drifts) >= 3:
+        ref_drifts = _sample_random_ref_drifts(rgb_resized, classifier,
+                                                 n_samples=5, drift_mode=drift_mode)
+        if len(ref_drifts) >= 3:
+            polarity_info = detect_drift_polarity(all_drifts, ref_drifts)
+            polarity = polarity_info["polarity"]
+            ref_median = float(np.median(ref_drifts))
+
+    # ── Signed drift: polarity flips low-drift boxes to positive excess ──
+    if use_polarity_flip:
+        if ref_median != 0.0:
+            signed_drifts = polarity * (all_drifts - ref_median)
+        else:
+            signed_drifts = polarity * all_drifts
+    else:
+        signed_drifts = all_drifts
+
+    if len(signed_drifts) < 2:
+        kept = raw_boxes if signed_drifts[0] > drift_threshold else []
+        info = {"n_raw": len(raw_boxes), "n_kept": len(kept), "threshold": drift_threshold,
+                "polarity": polarity, "polarity_info": polarity_info}
         return kept, info
 
-    otsu_thr = otsu_threshold(all_drifts, n_bins=min(128, len(all_drifts)))
-    kept = [b for b in raw_boxes if b["drift_score"] >= otsu_thr]
+    otsu_thr = otsu_threshold(signed_drifts, n_bins=min(128, len(signed_drifts)))
+    kept = [b for b, sd in zip(raw_boxes, signed_drifts) if sd >= otsu_thr]
+
+    # Rewrite drift_score to signed version (for AUROC / NMS scoring)
+    for b, sd in zip(raw_boxes, signed_drifts):
+        b["drift_score"] = float(sd)
 
     info = {
         "n_raw": len(raw_boxes),
         "n_kept": len(kept),
         "otsu_threshold": float(otsu_thr),
-        "drift_min": float(all_drifts.min()),
-        "drift_max": float(all_drifts.max()),
-        "drift_mean": float(all_drifts.mean()),
+        "drift_min": float(signed_drifts.min()),
+        "drift_max": float(signed_drifts.max()),
+        "drift_mean": float(signed_drifts.mean()),
+        "polarity": polarity,
+        "polarity_info": polarity_info,
     }
 
     if use_triple_gate and kept:
         _, var_ratio = otsu_threshold_with_variance(
-            all_drifts, n_bins=min(128, len(all_drifts))
+            signed_drifts, n_bins=min(128, len(signed_drifts))
         )
         info["gate1_var_ratio"] = float(var_ratio)
 
@@ -274,6 +304,32 @@ def dclp_drift_generate_boxes(
         info["n_kept_after_gate"] = len(kept)
 
     return kept, info
+
+
+def _sample_random_ref_drifts(
+    rgb_resized: np.ndarray,
+    classifier: ClassifierInference,
+    n_samples: int = 5,
+    box_size_ratio: float = 0.12,
+    drift_mode: str = "cosine",
+) -> np.ndarray:
+    """Sample random boxes in the image and compute their drift values."""
+    H, W = rgb_resized.shape[:2]
+    bh = int(H * box_size_ratio)
+    bw = int(W * box_size_ratio)
+    if bh < 10 or bw < 10:
+        return np.array([], dtype=np.float64)
+    feat_base = classifier.extract_feature(rgb_resized, "avgpool")
+    ref_drifts = []
+    rng = np.random.default_rng(seed=42)
+    for _ in range(n_samples):
+        y1 = int(rng.integers(0, max(1, H - bh)))
+        x1 = int(rng.integers(0, max(1, W - bw)))
+        occluded = occlude_median_fill(rgb_resized, x1, y1, x1 + bw, y1 + bh)
+        feat_occ = classifier.extract_feature(occluded, "avgpool")
+        dr = drift_score(feat_base, feat_occ, mode=drift_mode)
+        ref_drifts.append(dr["drift_score"])
+    return np.array(ref_drifts, dtype=np.float64)
 
 
 # ──────────────── System C: PatchCore boxes + drift/Otsu filter ────────────────
@@ -319,9 +375,10 @@ def patchcore_boxes_with_drift_filter(
     classifier: ClassifierInference,
     drift_mode: str = "cosine",
     use_trimodal: bool = False,
+    use_polarity_flip: bool = False,
 ) -> Tuple[List[Dict], List[float], Dict]:
     if not boxes_a:
-        return [], [], {"n_input": 0, "n_kept": 0}
+        return [], [], {"n_input": 0, "n_kept": 0, "polarity": 0, "polarity_info": {}}
     feat_base = classifier.extract_feature(rgb_resized, "avgpool")
     all_drifts = []
     for box in boxes_a:
@@ -333,31 +390,59 @@ def patchcore_boxes_with_drift_filter(
         box["cos_drift"] = dr["cos_drift"]
         all_drifts.append(dr["drift_score"])
     all_drifts = np.array(all_drifts, dtype=np.float64)
-    if len(all_drifts) < 2:
+
+    # ── Adaptive polarity detection ──
+    polarity = +1
+    polarity_info = {"polarity": +1, "reason": "disabled"}
+    ref_median = 0.0
+    if use_polarity_flip and len(all_drifts) >= 3:
+        ref_drifts = _sample_random_ref_drifts(rgb_resized, classifier,
+                                                 n_samples=5, drift_mode=drift_mode)
+        if len(ref_drifts) >= 3:
+            polarity_info = detect_drift_polarity(all_drifts, ref_drifts)
+            polarity = polarity_info["polarity"]
+            ref_median = float(np.median(ref_drifts))
+
+    # ── Signed drift ──
+    if use_polarity_flip:
+        if ref_median != 0.0:
+            signed_drifts = polarity * (all_drifts - ref_median)
+        else:
+            signed_drifts = polarity * all_drifts
+    else:
+        signed_drifts = all_drifts
+
+    if len(signed_drifts) < 2:
         kept = boxes_a
         info = {"n_input": len(boxes_a), "n_kept": len(kept),
-                "otsu_threshold": float(all_drifts[0]) if len(all_drifts) > 0 else 0.0}
-        return kept, [float(d) for d in all_drifts], info
+                "otsu_threshold": float(signed_drifts[0]) if len(signed_drifts) > 0 else 0.0,
+                "polarity": polarity, "polarity_info": polarity_info}
+        return kept, [float(d) for d in signed_drifts], info
 
     if use_trimodal:
-        t1, t2 = trimodal_otsu(all_drifts, n_bins=min(128, len(all_drifts)))
+        t1, t2 = trimodal_otsu(signed_drifts, n_bins=min(128, len(signed_drifts)))
         kept = [b for b in boxes_a if b["drift_score"] >= t1]
         info = {
             "n_input": len(boxes_a), "n_kept": len(kept),
             "trimodal_t1": float(t1), "trimodal_t2": float(t2),
-            "drift_min": float(all_drifts.min()),
-            "drift_max": float(all_drifts.max()),
+            "drift_min": float(signed_drifts.min()),
+            "drift_max": float(signed_drifts.max()),
+            "polarity": polarity, "polarity_info": polarity_info,
         }
     else:
-        otsu_thr = otsu_threshold(all_drifts, n_bins=min(128, len(all_drifts)))
+        otsu_thr = otsu_threshold(signed_drifts, n_bins=min(128, len(signed_drifts)))
         kept = [b for b in boxes_a if b["drift_score"] >= otsu_thr]
         info = {
             "n_input": len(boxes_a), "n_kept": len(kept),
             "otsu_threshold": float(otsu_thr),
-            "drift_min": float(all_drifts.min()),
-            "drift_max": float(all_drifts.max()),
+            "drift_min": float(signed_drifts.min()),
+            "drift_max": float(signed_drifts.max()),
+            "polarity": polarity, "polarity_info": polarity_info,
         }
-    return kept, [float(d) for d in all_drifts], info
+    # Rewrite drift_score to signed version
+    for b, sd in zip(boxes_a, signed_drifts):
+        b["drift_score"] = float(sd)
+    return kept, [float(d) for d in signed_drifts], info
 
 
 # ──────────────── System D: YOLO V11N ────────────────
@@ -391,6 +476,8 @@ def run_comparison(
     patchcore_percentile: float = 97.0,
     verbose: bool = False,
     use_trimodal: bool = False,
+    drift_mode: str = "l2",
+    use_polarity_flip: bool = False,
     yolo_weights: str = "",
     yolo_predictions: str = "",
 ):
@@ -533,7 +620,9 @@ def run_comparison(
             # System B: DCLP + drift → boxes
             boxes_b, info_b = dclp_drift_generate_boxes(
                 rgb_r, extractor, clf, screen_mask,
+                drift_mode=drift_mode,
                 use_triple_gate=use_triple_gate,
+                use_polarity_flip=use_polarity_flip,
                 otsu_var_ratio_threshold=0.3,
                 spatial_cluster_threshold=0.2,
                 verbose=verbose,
@@ -558,7 +647,8 @@ def run_comparison(
 
             # System C: PatchCore boxes + drift/Otsu filter
             boxes_c, drift_scores_c, info_c = patchcore_boxes_with_drift_filter(
-                boxes_a, rgb_r, clf, drift_mode="cosine", use_trimodal=use_trimodal,
+                boxes_a, rgb_r, clf, drift_mode=drift_mode,
+                use_trimodal=use_trimodal, use_polarity_flip=use_polarity_flip,
             )
             tp_c, fp_c, fn_c, scores_c, labels_c = match_boxes_with_scores(
                 boxes_c, gt_boxes, IOU_THR, score_key="drift_score",
@@ -849,6 +939,10 @@ if __name__ == "__main__":
     parser.add_argument("--verbose", action="store_true", default=False)
     parser.add_argument("--use-trimodal", action="store_true", default=False,
                         help="Use trimodal Otsu low threshold for System C")
+    parser.add_argument("--drift-mode", default="l2", choices=["cosine", "cosine_weighted", "cosine_log", "l2"],
+                        help="Drift metric mode (default: l2)")
+    parser.add_argument("--use-polarity-flip", action="store_true", default=False,
+                        help="Enable adaptive polarity detection for drift direction")
     parser.add_argument("--yolo-weights", type=str, default="",
                         help="YOLO weights path for direct inference (single model)")
     parser.add_argument("--yolo-predictions", type=str, default="",
@@ -864,6 +958,8 @@ if __name__ == "__main__":
             patchcore_percentile=args.patchcore_percentile,
             verbose=args.verbose,
             use_trimodal=args.use_trimodal,
+            drift_mode=args.drift_mode,
+            use_polarity_flip=args.use_polarity_flip,
             yolo_weights=args.yolo_weights,
             yolo_predictions=args.yolo_predictions,
         )
