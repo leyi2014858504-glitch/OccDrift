@@ -664,7 +664,15 @@ def resolve_embedding_thresholds(
         shape = compute_proposal_shape_metrics(proposal_drifts, ref_drifts)
 
         if threshold_mode == "relative_excess":
-            excess_drifts = proposal_drifts - shape["ref_median_drift"]
+            # --- Adaptive drift polarity detection ---
+            polarity_info = detect_drift_polarity(proposal_drifts, ref_drifts)
+            polarity = polarity_info["polarity"]  # +1 or -1
+
+            ref_median = float(shape["ref_median_drift"])
+            excess_drifts = polarity * (proposal_drifts - ref_median)
+            # polarity=+1: high-drift → positive excess (defect, normal case)
+            # polarity=-1: low-drift  → positive excess (defect, flipped stain case)
+
             if len(excess_drifts) >= 2:
                 box_thr = float(otsu_threshold(excess_drifts, n_bins=min(128, len(excess_drifts))))
                 threshold_source = "otsu_on_excess"
@@ -675,7 +683,8 @@ def resolve_embedding_thresholds(
                 box_thr = float("inf")
                 threshold_source = "no_proposals"
 
-            image_gate_score = shape["excess_max"]
+            # Image gate: max of polarity-corrected excess
+            image_gate_score = float(np.max(excess_drifts)) if len(excess_drifts) > 0 else 0.0
             image_thr = float(excess_margin)
             image_positive = image_gate_score > image_thr
             return {
@@ -687,6 +696,8 @@ def resolve_embedding_thresholds(
                 "image_gate_pred_positive": image_positive,
                 "comparison_mode": "excess",
                 "ref_median_for_excess": shape["ref_median_drift"],
+                "polarity": polarity,
+                "polarity_info": polarity_info,
                 "reference_boxes": ref_boxes,
                 "reference_drifts": ref_entries,
                 "proposal_stats": {
@@ -971,6 +982,61 @@ def drift_score(feat_before: np.ndarray,
         "norm_after": norm_a,
         "norm_ratio": float(norm_ratio),
         "mode": mode,
+    }
+
+
+def detect_drift_polarity(
+    proposal_drifts: np.ndarray,
+    ref_drifts: np.ndarray,
+    min_samples: int = 3,
+) -> dict:
+    """Auto-detect drift direction for the current image.
+
+    Compares median drift of proposal boxes vs. random reference boxes:
+      - polarity = +1  → high-drift = defect  (normal case: oil/scratch)
+      - polarity = -1  → low-drift  = defect  (flipped case: stain)
+
+    Args:
+        proposal_drifts: drift values of candidate boxes  [N]
+        ref_drifts:      drift values of random reference boxes [M]
+        min_samples:     minimum samples required per group
+
+    Returns:
+        dict with polarity, confidence, med_proposal, med_ref, reason
+    """
+    proposal_drifts = np.asarray(proposal_drifts, dtype=np.float64).reshape(-1)
+    ref_drifts = np.asarray(ref_drifts, dtype=np.float64).reshape(-1)
+
+    if len(proposal_drifts) < min_samples or len(ref_drifts) < min_samples:
+        return {
+            "polarity": +1,
+            "confidence": 0.0,
+            "med_proposal": float(np.median(proposal_drifts)) if len(proposal_drifts) > 0 else 0.0,
+            "med_ref": float(np.median(ref_drifts)) if len(ref_drifts) > 0 else 0.0,
+            "reason": "insufficient_samples",
+        }
+
+    med_proposal = float(np.median(proposal_drifts))
+    med_ref = float(np.median(ref_drifts))
+
+    # Normalise separation by combined MAD as scale
+    combined = np.concatenate([proposal_drifts, ref_drifts])
+    scale = float(np.median(np.abs(combined - np.median(combined)))) + 1e-9
+    confidence = float(abs(med_proposal - med_ref) / scale)
+
+    if med_proposal >= med_ref:
+        polarity = +1
+        reason = "proposal_higher"
+    else:
+        polarity = -1
+        reason = "proposal_lower_flip"
+
+    return {
+        "polarity": polarity,
+        "confidence": confidence,
+        "med_proposal": med_proposal,
+        "med_ref": med_ref,
+        "reason": reason,
     }
 
 
@@ -1442,6 +1508,13 @@ def verify_boxes(
             mode_label = threshold_info.get("threshold_mode_label", threshold_mode)
             print(f"  [ThresholdMode:{mode_label}] image_score={image_gate_score:.6f} "
                   f"image_thr={img_thr_str} box_thr={gap_thr:.6f} -> {state}")
+            if threshold_info.get("comparison_mode") == "excess":
+                pinfo = threshold_info.get("polarity_info", {})
+                print(f"  [Polarity] polarity={pinfo.get('polarity','?')} "
+                      f"confidence={pinfo.get('confidence',0):.3f} "
+                      f"reason={pinfo.get('reason','NA')} "
+                      f"med_proposal={pinfo.get('med_proposal',0):.6f} "
+                      f"med_ref={pinfo.get('med_ref',0):.6f}")
             if threshold_mode == "in_image_reference":
                 ref_stats = threshold_info.get("reference_stats") or {}
                 proposal_stats = threshold_info.get("proposal_stats") or {}
@@ -1468,7 +1541,8 @@ def verify_boxes(
         elif use_embedding and "cos_drift" in entry:
             if threshold_info.get("comparison_mode") == "excess":
                 ref_med = float(threshold_info.get("ref_median_for_excess") or 0.0)
-                score = drift_cos - ref_med
+                polarity = int(threshold_info.get("polarity", +1))
+                score = polarity * (drift_cos - ref_med)
             else:
                 score = drift_cos
             is_real = score >= gap_thr
