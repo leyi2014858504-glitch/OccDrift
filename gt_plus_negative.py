@@ -161,7 +161,7 @@ def run(name, img_dir, mask_dir, neg_ratios, drift_mode="cosine"):
             gt_drifts = []
             for (x1, y1, x2, y2) in gt_boxes:
                 occ = occlude_median_fill(rgb_r, x1, y1, x2, y2)
-                d = drift_score(feat_base, clf.extract_feature(occ, "avgpool"), mode="cosine")
+                d = drift_score(feat_base, clf.extract_feature(occ, "avgpool"), mode=drift_mode)
                 gt_drifts.append(d[_dscore_key])
 
             for neg_per_gt in neg_ratios:
@@ -182,7 +182,7 @@ def run(name, img_dir, mask_dir, neg_ratios, drift_mode="cosine"):
                     neg_drifts = []
                     for (x1, y1, x2, y2) in neg_boxes:
                         occ = occlude_median_fill(rgb_r, x1, y1, x2, y2)
-                        d = drift_score(feat_base, clf.extract_feature(occ, "avgpool"), mode="cosine")
+                        d = drift_score(feat_base, clf.extract_feature(occ, "avgpool"), mode=drift_mode)
                         neg_drifts.append(d[_dscore_key])
                     boxes = (
                         [{"x1": b[0], "y1": b[1], "x2": b[2], "y2": b[3],

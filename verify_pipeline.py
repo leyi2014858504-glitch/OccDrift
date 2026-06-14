@@ -930,10 +930,11 @@ def drift_score(feat_before: np.ndarray,
     """
     计算遮挡前后 backbone embedding 的漂移分数。
 
-    三模式：
+    四模式：
       - cosine:          纯余弦距离 c = 1 - cos(e_before, e_after)
       - cosine_weighted: 模长比加权 d = c * ||e_after|| / ||e_before||
       - cosine_log:      log比值加权 d = c * (1 + log(||e_after|| / ||e_before||))
+      - l2:              原始欧几里得距离 d = ||e_before - e_after||_2
 
     物理直觉：遮挡缺陷后 embedding 向"正常物品"方向移动，
     正常物品的 embedding 模长通常更大（分类器对正常样本更"自信"），
@@ -970,8 +971,10 @@ def drift_score(feat_before: np.ndarray,
     elif mode == "cosine_log":
         log_ratio = np.log(norm_ratio + 1e-8)
         score = cos_drift * (1.0 + log_ratio)
+    elif mode == "l2":
+        score = l2_drift
     else:
-        raise ValueError(f"未知 drift mode: {mode}, 可选: cosine, cosine_weighted, cosine_log")
+        raise ValueError(f"未知 drift mode: {mode}, 可选: cosine, cosine_weighted, cosine_log, l2")
 
     return {
         "l1_drift": l1_drift,
