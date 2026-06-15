@@ -184,14 +184,11 @@ def main():
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument("--project", type=str, default="runs/yolo_cv")
     parser.add_argument("--skip-train", action="store_true", help="Skip training, only run inference")
-    parser.add_argument("--test-start", type=int, default=40,
-                        help="Align with run_fair_comparison.py test_start (default: 40)")
     args = parser.parse_args()
 
     defect_type = args.defect
     cls_id = 0
     n_folds = args.n_folds
-    test_start = args.test_start
 
     print(f"{'='*60}")
     print(f"YOLO {n_folds}-Fold CV: {defect_type} (class {cls_id})")
@@ -199,13 +196,8 @@ def main():
 
     all_images = collect_defect_images(defect_type)
     normal_images = collect_normal_images()
-    print(f"Defect images (total): {len(all_images)}")
-
-    # ── Align with run_fair_comparison.py: only CV on evaluation images ──
-    if test_start:
-        all_images = all_images[test_start:]
     n = len(all_images)
-    print(f"Defect images (eval): {n}  (test_start={test_start})")
+    print(f"Defect images: {n}")
     print(f"Normal images: {len(normal_images)}")
 
     # ── Fold-isolate normal images (shuffle + per-fold val segment) ──
