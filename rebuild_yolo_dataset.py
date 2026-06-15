@@ -1,9 +1,17 @@
+"""
+DEPRECATED: This script uses a single train/val split (80/20) and puts all stain images
+into training (no test set). Use yolo_5fold_cv.py instead for proper 5-fold CV with
+out-of-fold predictions that align with run_fair_comparison.py.
+"""
 import os
+import sys
 import shutil
 import random
 import argparse
 from pathlib import Path
 from PIL import Image
+
+print("WARNING: rebuild_yolo_dataset.py is DEPRECATED. Use yolo_5fold_cv.py for 5-fold CV.", file=sys.stderr)
 
 
 SRC = Path(__file__).parent

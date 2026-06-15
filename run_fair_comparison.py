@@ -210,6 +210,7 @@ def dclp_drift_generate_boxes(
     spatial_cluster_threshold: float = 0.2,
     use_triple_gate: bool = False,
     use_polarity_flip: bool = False,
+    n_neg_boxes: int = 0,
     verbose: bool = False,
 ) -> Tuple[List[Dict], Dict]:
     _, raw_boxes = dclp_proposer(
@@ -231,49 +232,62 @@ def dclp_drift_generate_boxes(
         box["cos_drift"] = dr["cos_drift"]
         all_drifts.append(dr["drift_score"])
 
+    # ── Inject negative (random) boxes for Otsu reference ──
+    neg_drifts = np.array([], dtype=np.float64)
+    if n_neg_boxes > 0:
+        neg_drifts = _sample_random_ref_drifts(
+            rgb_resized, classifier, n_samples=n_neg_boxes, drift_mode=drift_mode,
+        )
+
     all_drifts = np.array(all_drifts, dtype=np.float64)
+    # Combined drift array for Otsu (neg boxes only affect threshold, not output)
+    otsu_drifts = np.concatenate([all_drifts, neg_drifts]) if len(neg_drifts) > 0 else all_drifts
 
     # ── Adaptive polarity detection ──
     polarity = +1
     polarity_info = {"polarity": +1, "reason": "disabled"}
     ref_median = 0.0
-    if use_polarity_flip and len(all_drifts) >= 3:
+    if use_polarity_flip and len(otsu_drifts) >= 3:
         ref_drifts = _sample_random_ref_drifts(rgb_resized, classifier,
                                                  n_samples=5, drift_mode=drift_mode)
         if len(ref_drifts) >= 3:
-            polarity_info = detect_drift_polarity(all_drifts, ref_drifts)
+            polarity_info = detect_drift_polarity(otsu_drifts, ref_drifts)
             polarity = polarity_info["polarity"]
             ref_median = float(np.median(ref_drifts))
 
     # ── Signed drift: polarity flips low-drift boxes to positive excess ──
     if use_polarity_flip:
         if ref_median != 0.0:
-            signed_drifts = polarity * (all_drifts - ref_median)
+            signed_drifts = polarity * (otsu_drifts - ref_median)
         else:
-            signed_drifts = polarity * all_drifts
+            signed_drifts = polarity * otsu_drifts
     else:
-        signed_drifts = all_drifts
+        signed_drifts = otsu_drifts
 
     if len(signed_drifts) < 2:
-        kept = raw_boxes if signed_drifts[0] > drift_threshold else []
+        kept = raw_boxes if (len(signed_drifts) > 0 and signed_drifts[0] > drift_threshold) else []
         info = {"n_raw": len(raw_boxes), "n_kept": len(kept), "threshold": drift_threshold,
-                "polarity": polarity, "polarity_info": polarity_info}
+                "n_neg_boxes": n_neg_boxes, "polarity": polarity, "polarity_info": polarity_info}
         return kept, info
 
     otsu_thr = otsu_threshold(signed_drifts, n_bins=min(128, len(signed_drifts)))
-    kept = [b for b, sd in zip(raw_boxes, signed_drifts) if sd >= otsu_thr]
+    # Only keep original candidate boxes (not negative boxes)
+    n_candidates = len(all_drifts)
+    candidate_signed = signed_drifts[:n_candidates]
+    kept = [b for b, sd in zip(raw_boxes, candidate_signed) if sd >= otsu_thr]
 
     # Rewrite drift_score to signed version (for AUROC / NMS scoring)
-    for b, sd in zip(raw_boxes, signed_drifts):
+    for b, sd in zip(raw_boxes, candidate_signed):
         b["drift_score"] = float(sd)
 
     info = {
         "n_raw": len(raw_boxes),
         "n_kept": len(kept),
         "otsu_threshold": float(otsu_thr),
-        "drift_min": float(signed_drifts.min()),
-        "drift_max": float(signed_drifts.max()),
-        "drift_mean": float(signed_drifts.mean()),
+        "drift_min": float(candidate_signed.min()) if len(candidate_signed) > 0 else 0.0,
+        "drift_max": float(candidate_signed.max()) if len(candidate_signed) > 0 else 0.0,
+        "drift_mean": float(candidate_signed.mean()) if len(candidate_signed) > 0 else 0.0,
+        "n_neg_boxes": n_neg_boxes,
         "polarity": polarity,
         "polarity_info": polarity_info,
     }
@@ -376,9 +390,10 @@ def patchcore_boxes_with_drift_filter(
     drift_mode: str = "cosine",
     use_trimodal: bool = False,
     use_polarity_flip: bool = False,
+    n_neg_boxes: int = 0,
 ) -> Tuple[List[Dict], List[float], Dict]:
     if not boxes_a:
-        return [], [], {"n_input": 0, "n_kept": 0, "polarity": 0, "polarity_info": {}}
+        return [], [], {"n_input": 0, "n_kept": 0, "n_neg_boxes": n_neg_boxes, "polarity": 0, "polarity_info": {}}
     feat_base = classifier.extract_feature(rgb_resized, "avgpool")
     all_drifts = []
     for box in boxes_a:
@@ -391,33 +406,44 @@ def patchcore_boxes_with_drift_filter(
         all_drifts.append(dr["drift_score"])
     all_drifts = np.array(all_drifts, dtype=np.float64)
 
+    # ── Inject negative (random) boxes for Otsu reference ──
+    neg_drifts = np.array([], dtype=np.float64)
+    if n_neg_boxes > 0:
+        neg_drifts = _sample_random_ref_drifts(
+            rgb_resized, classifier, n_samples=n_neg_boxes, drift_mode=drift_mode,
+        )
+    otsu_drifts = np.concatenate([all_drifts, neg_drifts]) if len(neg_drifts) > 0 else all_drifts
+
     # ── Adaptive polarity detection ──
     polarity = +1
     polarity_info = {"polarity": +1, "reason": "disabled"}
     ref_median = 0.0
-    if use_polarity_flip and len(all_drifts) >= 3:
+    if use_polarity_flip and len(otsu_drifts) >= 3:
         ref_drifts = _sample_random_ref_drifts(rgb_resized, classifier,
                                                  n_samples=5, drift_mode=drift_mode)
         if len(ref_drifts) >= 3:
-            polarity_info = detect_drift_polarity(all_drifts, ref_drifts)
+            polarity_info = detect_drift_polarity(otsu_drifts, ref_drifts)
             polarity = polarity_info["polarity"]
             ref_median = float(np.median(ref_drifts))
 
     # ── Signed drift ──
     if use_polarity_flip:
         if ref_median != 0.0:
-            signed_drifts = polarity * (all_drifts - ref_median)
+            signed_drifts = polarity * (otsu_drifts - ref_median)
         else:
-            signed_drifts = polarity * all_drifts
+            signed_drifts = polarity * otsu_drifts
     else:
-        signed_drifts = all_drifts
+        signed_drifts = otsu_drifts
+
+    n_candidates = len(all_drifts)
+    candidate_signed = signed_drifts[:n_candidates]
 
     if len(signed_drifts) < 2:
         kept = boxes_a
         info = {"n_input": len(boxes_a), "n_kept": len(kept),
                 "otsu_threshold": float(signed_drifts[0]) if len(signed_drifts) > 0 else 0.0,
-                "polarity": polarity, "polarity_info": polarity_info}
-        return kept, [float(d) for d in signed_drifts], info
+                "n_neg_boxes": n_neg_boxes, "polarity": polarity, "polarity_info": polarity_info}
+        return kept, [float(d) for d in candidate_signed], info
 
     if use_trimodal:
         t1, t2 = trimodal_otsu(signed_drifts, n_bins=min(128, len(signed_drifts)))
@@ -425,9 +451,9 @@ def patchcore_boxes_with_drift_filter(
         info = {
             "n_input": len(boxes_a), "n_kept": len(kept),
             "trimodal_t1": float(t1), "trimodal_t2": float(t2),
-            "drift_min": float(signed_drifts.min()),
-            "drift_max": float(signed_drifts.max()),
-            "polarity": polarity, "polarity_info": polarity_info,
+            "drift_min": float(candidate_signed.min()) if len(candidate_signed) > 0 else 0.0,
+            "drift_max": float(candidate_signed.max()) if len(candidate_signed) > 0 else 0.0,
+            "n_neg_boxes": n_neg_boxes, "polarity": polarity, "polarity_info": polarity_info,
         }
     else:
         otsu_thr = otsu_threshold(signed_drifts, n_bins=min(128, len(signed_drifts)))
@@ -435,14 +461,14 @@ def patchcore_boxes_with_drift_filter(
         info = {
             "n_input": len(boxes_a), "n_kept": len(kept),
             "otsu_threshold": float(otsu_thr),
-            "drift_min": float(signed_drifts.min()),
-            "drift_max": float(signed_drifts.max()),
-            "polarity": polarity, "polarity_info": polarity_info,
+            "drift_min": float(candidate_signed.min()) if len(candidate_signed) > 0 else 0.0,
+            "drift_max": float(candidate_signed.max()) if len(candidate_signed) > 0 else 0.0,
+            "n_neg_boxes": n_neg_boxes, "polarity": polarity, "polarity_info": polarity_info,
         }
     # Rewrite drift_score to signed version
-    for b, sd in zip(boxes_a, signed_drifts):
+    for b, sd in zip(boxes_a, candidate_signed):
         b["drift_score"] = float(sd)
-    return kept, [float(d) for d in signed_drifts], info
+    return kept, [float(d) for d in candidate_signed], info
 
 
 # ──────────────── System D: YOLO V11N ────────────────
@@ -471,13 +497,14 @@ def yolo_generate_boxes(
 def run_comparison(
     defect_type: str = "oil",
     max_images: int = 0,
-    test_start: int = 40,
+    test_start: int = 0,
     use_triple_gate: bool = False,
     patchcore_percentile: float = 97.0,
     verbose: bool = False,
     use_trimodal: bool = False,
     drift_mode: str = "l2",
     use_polarity_flip: bool = False,
+    n_neg_boxes: int = 0,
     yolo_weights: str = "",
     yolo_predictions: str = "",
 ):
@@ -623,6 +650,7 @@ def run_comparison(
                 drift_mode=drift_mode,
                 use_triple_gate=use_triple_gate,
                 use_polarity_flip=use_polarity_flip,
+                n_neg_boxes=n_neg_boxes,
                 otsu_var_ratio_threshold=0.3,
                 spatial_cluster_threshold=0.2,
                 verbose=verbose,
@@ -649,6 +677,7 @@ def run_comparison(
             boxes_c, drift_scores_c, info_c = patchcore_boxes_with_drift_filter(
                 boxes_a, rgb_r, clf, drift_mode=drift_mode,
                 use_trimodal=use_trimodal, use_polarity_flip=use_polarity_flip,
+                n_neg_boxes=n_neg_boxes,
             )
             tp_c, fp_c, fn_c, scores_c, labels_c = match_boxes_with_scores(
                 boxes_c, gt_boxes, IOU_THR, score_key="drift_score",
@@ -812,6 +841,8 @@ def run_comparison(
     lines.append(f"  IoU threshold: {IOU_THR}")
     lines.append(f"  PatchCore percentile: {patchcore_percentile}")
     lines.append(f"  Triple-gate: {'ON' if use_triple_gate else 'OFF'}")
+    lines.append(f"  Polarity flip: {'ON' if use_polarity_flip else 'OFF'}")
+    lines.append(f"  Neg boxes (ablation): {n_neg_boxes}")
     lines.append(f"  Elapsed: {elapsed:.1f}s ({elapsed/len(images)*1000:.0f}ms/img)")
     lines.append("")
 
@@ -933,7 +964,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Fair comparison: PatchCore vs DCLP+drift")
     parser.add_argument("--defect", default="oil", choices=["oil", "scratch", "stain"])
     parser.add_argument("--max-images", type=int, default=0)
-    parser.add_argument("--test-start", type=int, default=40)
+    parser.add_argument("--test-start", type=int, default=0,
+                        help="Skip first N images. Set to 0 for YOLO CV alignment (CV covers all images).")
     parser.add_argument("--use-triple-gate", action="store_true", default=False)
     parser.add_argument("--patchcore-percentile", type=float, default=97.0)
     parser.add_argument("--verbose", action="store_true", default=False)
@@ -943,6 +975,8 @@ if __name__ == "__main__":
                         help="Drift metric mode (default: l2)")
     parser.add_argument("--use-polarity-flip", action="store_true", default=False,
                         help="Enable adaptive polarity detection for drift direction")
+    parser.add_argument("--neg-boxes", type=int, default=0,
+                        help="Number of random negative boxes to inject for Otsu reference (ablation)")
     parser.add_argument("--yolo-weights", type=str, default="",
                         help="YOLO weights path for direct inference (single model)")
     parser.add_argument("--yolo-predictions", type=str, default="",
@@ -960,6 +994,7 @@ if __name__ == "__main__":
             use_trimodal=args.use_trimodal,
             drift_mode=args.drift_mode,
             use_polarity_flip=args.use_polarity_flip,
+            n_neg_boxes=args.neg_boxes,
             yolo_weights=args.yolo_weights,
             yolo_predictions=args.yolo_predictions,
         )
