@@ -144,7 +144,7 @@ def train_fold(fold_idx: int, yaml_path: Path, epochs: int, batch: int, project:
         exist_ok=True,
         patience=20,
         verbose=True,
-        workers=2,
+        workers=0,  # Windows: DataLoader fork issue
     )
     save_dir = Path(results.save_dir)
     return save_dir / "weights" / "best.pt"
