@@ -72,6 +72,7 @@ def build_fold_dataset(
     normal_images: List[Path],
     dst_root: Path,
     cls_id: int,
+    normal_val_mask: List[int],
 ):
     fold_dir = dst_root / f"fold{fold_idx}"
     for split in ["train", "val"]:
@@ -81,10 +82,9 @@ def build_fold_dataset(
         if cache_file.exists():
             os.remove(cache_file)
 
-    n_normal = len(normal_images)
-    n_normal_train = int(n_normal * 0.8)
-    normal_train = normal_images[:n_normal_train]
-    normal_val = normal_images[n_normal_train:]
+    # Normal images fold-isolated: each fold gets its own val segment
+    normal_train = [p for i, p in enumerate(normal_images) if i not in normal_val_mask]
+    normal_val = [normal_images[i] for i in normal_val_mask]
 
     for img_path in normal_train:
         shutil.copy2(img_path, fold_dir / "train" / "images" / img_path.name)
@@ -184,11 +184,14 @@ def main():
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument("--project", type=str, default="runs/yolo_cv")
     parser.add_argument("--skip-train", action="store_true", help="Skip training, only run inference")
+    parser.add_argument("--test-start", type=int, default=40,
+                        help="Align with run_fair_comparison.py test_start (default: 40)")
     args = parser.parse_args()
 
     defect_type = args.defect
     cls_id = 0
     n_folds = args.n_folds
+    test_start = args.test_start
 
     print(f"{'='*60}")
     print(f"YOLO {n_folds}-Fold CV: {defect_type} (class {cls_id})")
@@ -196,25 +199,44 @@ def main():
 
     all_images = collect_defect_images(defect_type)
     normal_images = collect_normal_images()
+    print(f"Defect images (total): {len(all_images)}")
+
+    # ── Align with run_fair_comparison.py: only CV on evaluation images ──
+    if test_start:
+        all_images = all_images[test_start:]
     n = len(all_images)
-    print(f"Defect images: {n}")
+    print(f"Defect images (eval): {n}  (test_start={test_start})")
     print(f"Normal images: {len(normal_images)}")
+
+    # ── Fold-isolate normal images (shuffle + per-fold val segment) ──
+    import random
+    rng = random.Random(42)
+    normal_shuffled = list(normal_images)
+    rng.shuffle(normal_shuffled)
+    n_norm = len(normal_shuffled)
+    norm_fold_size = n_norm // n_folds
 
     fold_size = n // n_folds
     all_predictions = {}
 
     for fold_idx in range(n_folds):
-        test_start = fold_idx * fold_size
-        test_end = test_start + fold_size if fold_idx < n_folds - 1 else n
-        test_indices = list(range(test_start, test_end))
+        test_start_idx = fold_idx * fold_size
+        test_end_idx = test_start_idx + fold_size if fold_idx < n_folds - 1 else n
+        test_indices = list(range(test_start_idx, test_end_idx))
         train_indices = [i for i in range(n) if i not in test_indices]
 
-        print(f"\n--- Fold {fold_idx+1}/{n_folds}: train={len(train_indices)} test={len(test_indices)} ---")
+        # Normal val: fold_idx's segment of shuffled normal images
+        nv_start = fold_idx * norm_fold_size
+        nv_end = nv_start + norm_fold_size if fold_idx < n_folds - 1 else n_norm
+        normal_val_mask = list(range(nv_start, nv_end))
+
+        print(f"\n--- Fold {fold_idx+1}/{n_folds}: train={len(train_indices)} test={len(test_indices)} "
+              f"normal_val={len(normal_val_mask)} ---")
 
         dst_root = FROM / "datasets" / f"yolo_cv_{defect_type}"
         yaml_path = build_fold_dataset(
             fold_idx, train_indices, test_indices,
-            defect_type, all_images, normal_images, dst_root, cls_id,
+            defect_type, all_images, normal_shuffled, dst_root, cls_id, normal_val_mask,
         )
         print(f"  Dataset: {yaml_path}")
 
