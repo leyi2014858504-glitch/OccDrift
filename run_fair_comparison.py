@@ -917,14 +917,15 @@ def run_comparison(
     report = "\n".join(lines)
     print(report)
 
-    report_path = FROM / "score_out" / f"comparison_{defect_type}_pg{patchcore_percentile}.txt"
+    suffix = f"_{drift_mode}_neg{n_neg_boxes}"
+    report_path = FROM / "score_out" / f"comparison_{defect_type}_pg{patchcore_percentile}{suffix}.txt"
     os.makedirs(report_path.parent, exist_ok=True)
     with open(report_path, "w", encoding="utf-8") as f:
         f.write(report + "\n")
     print(f"\nReport saved: {report_path}")
 
     # Save CSV
-    csv_path = FROM / "score_out" / f"comparison_{defect_type}_pg{patchcore_percentile}.csv"
+    csv_path = FROM / "score_out" / f"comparison_{defect_type}_pg{patchcore_percentile}{suffix}.csv"
     with open(csv_path, "w", newline="") as f:
         writer = csv.writer(f)
         header = ["image", "n_gt",
