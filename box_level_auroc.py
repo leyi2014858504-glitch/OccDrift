@@ -9,7 +9,7 @@ Core idea:
   4. Per-image AUROC: how well drift_score separates TP from FP proposals.
   5. Report mean ± std across all valid images.
 """
-import sys, os, time, gc
+import sys, os, time, gc, argparse
 from pathlib import Path
 import numpy as np
 import cv2
@@ -29,6 +29,7 @@ from verify_pipeline import occlude_median_fill, drift_score
 IOU_THR = 0.2
 MAX_SIDE = 1200
 MAX_IMAGES = 400
+DRIFT_MODE = "l2"  # can be overridden via --drift-mode
 
 
 # ---------------------------------------------------------------------------
@@ -220,7 +221,7 @@ def run_one(name, cache_path, normal_dir, test_images, clf, max_images=200):
                 x1, y1, x2, y2 = box["x1"], box["y1"], box["x2"], box["y2"]
                 occ = occlude_median_fill(rgb_r, x1, y1, x2, y2)
                 feat_occ = clf.extract_feature(occ, "avgpool")
-                d = drift_score(feat_base, feat_occ, mode="cosine")
+                d = drift_score(feat_base, feat_occ, mode=DRIFT_MODE)
                 labels.append(1 if pi in tp_set else 0)
                 scores.append(d["drift_score"])
 
@@ -308,8 +309,14 @@ def collect_mt_test_images(dtypes):
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--drift-mode", default=DRIFT_MODE, choices=["cosine", "cosine_weighted", "cosine_log", "l2"])
+    args = parser.parse_args()
+    DRIFT_MODE = args.drift_mode
+
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"Device: {device}")
+    print(f"Drift mode: {DRIFT_MODE}")
 
     # Load ClassifierInference once (ImageNet-pretrained ResNet18)
     print("Loading ClassifierInference (from_pretrained)...")

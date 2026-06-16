@@ -777,7 +777,7 @@ def run_comparison(
     m_c = aggregate_box_metrics(results_c)
     m_d = aggregate_box_metrics(results_d) if results_d else {"tp": 0, "fp": 0, "fn": 0, "precision": 0, "recall": 0, "f1": 0, "cost100": 0}
 
-    # Box-level AUROC (per-image average)
+    # Box-level AUROC (per-image average ± std)
     def compute_per_image_auroc(results, score_key="drift_score"):
         aurocs = []
         for r in results:
@@ -794,12 +794,14 @@ def run_comparison(
                 aurocs.append(roc_auc_score(labels, scores))
             except:
                 pass
-        return np.mean(aurocs) if aurocs else 0.0
+        if not aurocs:
+            return 0.0, 0.0, 0
+        return float(np.mean(aurocs)), float(np.std(aurocs)), len(aurocs)
 
-    box_auroc_a = compute_per_image_auroc(results_a, "conf")
-    box_auroc_b = compute_per_image_auroc(results_b, "drift_score")
-    box_auroc_c = compute_per_image_auroc(results_c, "drift_score")
-    box_auroc_d = compute_per_image_auroc(results_d, "conf") if results_d else 0.0
+    box_auroc_a, box_auroc_std_a, box_auroc_n_a = compute_per_image_auroc(results_a, "conf")
+    box_auroc_b, box_auroc_std_b, box_auroc_n_b = compute_per_image_auroc(results_b, "drift_score")
+    box_auroc_c, box_auroc_std_c, box_auroc_n_c = compute_per_image_auroc(results_c, "drift_score")
+    box_auroc_d, box_auroc_std_d, box_auroc_n_d = compute_per_image_auroc(results_d, "conf") if results_d else (0.0, 0.0, 0)
 
     # mAP@50: per-image Average Precision at IoU=0.5
     def compute_mAP(results):
@@ -869,13 +871,13 @@ def run_comparison(
     lines.append("")
 
     lines.append(f"{'─'*75}")
-    lines.append(f"  BOX-LEVEL AUROC @ IoU={IOU_THR}")
+    lines.append(f"  BOX-LEVEL AUROC @ IoU={IOU_THR}  (per-image mean ± std)")
     lines.append(f"{'─'*75}")
-    lines.append(f"  A: PatchCore heatmap         Box AUROC = {box_auroc_a:.4f}  (per-image avg)")
-    lines.append(f"  B: DCLP + drift              Box AUROC = {box_auroc_b:.4f}  (per-image avg)")
-    lines.append(f"  C: PatchCore + drift/Otsu    Box AUROC = {box_auroc_c:.4f}  (per-image avg)")
+    lines.append(f"  A: PatchCore heatmap         Box AUROC = {box_auroc_a:.4f} ± {box_auroc_std_a:.4f}  (n={box_auroc_n_a})")
+    lines.append(f"  B: DCLP + drift              Box AUROC = {box_auroc_b:.4f} ± {box_auroc_std_b:.4f}  (n={box_auroc_n_b})")
+    lines.append(f"  C: PatchCore + drift/Otsu    Box AUROC = {box_auroc_c:.4f} ± {box_auroc_std_c:.4f}  (n={box_auroc_n_c})")
     if use_yolo:
-        lines.append(f"  D: YOLO V11N                 Box AUROC = {box_auroc_d:.4f}  (per-image avg)")
+        lines.append(f"  D: YOLO V11N                 Box AUROC = {box_auroc_d:.4f} ± {box_auroc_std_d:.4f}  (n={box_auroc_n_d})")
     lines.append("")
 
     # Per-image detail
