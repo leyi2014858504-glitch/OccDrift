@@ -1,0 +1,15 @@
+
+============================================================
+  GT+NEGATIVE ABLATION: scratch
+============================================================
+  Total GT boxes across all images: 1392
+  Images where pure Otsu was possible (¡Ý2 GT boxes): 326
+
+         Ratio      TP      FP      FN     Prec      Rec       F1  Skipped
+       pure GT     623       0     695    1.000    0.473    0.642       74
+   GT + 1x neg     747     365     645    0.672    0.537    0.597        0
+   GT + 3x neg     692     966     700    0.417    0.497    0.454        0
+   GT + 5x neg     684    1635     708    0.295    0.491    0.369        0
+  GT + 10x neg     646    3201     746    0.168    0.464    0.247        0
+
+  Elapsed: 903s
