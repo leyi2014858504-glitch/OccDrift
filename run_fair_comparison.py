@@ -211,6 +211,7 @@ def dclp_drift_generate_boxes(
     use_triple_gate: bool = False,
     use_polarity_flip: bool = False,
     n_neg_boxes: int = 0,
+    feature_layer: str = "avgpool",
     verbose: bool = False,
 ) -> Tuple[List[Dict], Dict]:
     _, raw_boxes = dclp_proposer(
@@ -219,14 +220,14 @@ def dclp_drift_generate_boxes(
     if not raw_boxes:
         return [], {"n_raw": 0, "n_kept": 0, "polarity": 0, "polarity_info": {}}
 
-    feat_base = classifier.extract_feature(rgb_resized, "avgpool")
+    feat_base = classifier.extract_feature(rgb_resized, feature_layer)
     H, W = rgb_resized.shape[:2]
     all_drifts = []
 
     for box in raw_boxes:
         x1, y1, x2, y2 = box["x1"], box["y1"], box["x2"], box["y2"]
         occluded = occlude_median_fill(rgb_resized, x1, y1, x2, y2)
-        feat_occ = classifier.extract_feature(occluded, "avgpool")
+        feat_occ = classifier.extract_feature(occluded, feature_layer)
         dr = drift_score(feat_base, feat_occ, mode=drift_mode)
         box["drift_score"] = dr["drift_score"]
         box["cos_drift"] = dr["cos_drift"]
@@ -237,6 +238,7 @@ def dclp_drift_generate_boxes(
     if n_neg_boxes > 0:
         neg_drifts = _sample_random_ref_drifts(
             rgb_resized, classifier, n_samples=n_neg_boxes, drift_mode=drift_mode,
+            feature_layer=feature_layer,
         )
 
     all_drifts = np.array(all_drifts, dtype=np.float64)
@@ -249,7 +251,8 @@ def dclp_drift_generate_boxes(
     ref_median = 0.0
     if use_polarity_flip and len(otsu_drifts) >= 3:
         ref_drifts = _sample_random_ref_drifts(rgb_resized, classifier,
-                                                 n_samples=5, drift_mode=drift_mode)
+                                                 n_samples=5, drift_mode=drift_mode,
+                                                 feature_layer=feature_layer)
         if len(ref_drifts) >= 3:
             polarity_info = detect_drift_polarity(otsu_drifts, ref_drifts)
             polarity = polarity_info["polarity"]
@@ -326,6 +329,7 @@ def _sample_random_ref_drifts(
     n_samples: int = 5,
     box_size_ratio: float = 0.12,
     drift_mode: str = "cosine",
+    feature_layer: str = "avgpool",
 ) -> np.ndarray:
     """Sample random boxes in the image and compute their drift values."""
     H, W = rgb_resized.shape[:2]
@@ -333,14 +337,14 @@ def _sample_random_ref_drifts(
     bw = int(W * box_size_ratio)
     if bh < 10 or bw < 10:
         return np.array([], dtype=np.float64)
-    feat_base = classifier.extract_feature(rgb_resized, "avgpool")
+    feat_base = classifier.extract_feature(rgb_resized, feature_layer)
     ref_drifts = []
     rng = np.random.default_rng(seed=42)
     for _ in range(n_samples):
         y1 = int(rng.integers(0, max(1, H - bh)))
         x1 = int(rng.integers(0, max(1, W - bw)))
         occluded = occlude_median_fill(rgb_resized, x1, y1, x1 + bw, y1 + bh)
-        feat_occ = classifier.extract_feature(occluded, "avgpool")
+        feat_occ = classifier.extract_feature(occluded, feature_layer)
         dr = drift_score(feat_base, feat_occ, mode=drift_mode)
         ref_drifts.append(dr["drift_score"])
     return np.array(ref_drifts, dtype=np.float64)
@@ -391,15 +395,16 @@ def patchcore_boxes_with_drift_filter(
     use_trimodal: bool = False,
     use_polarity_flip: bool = False,
     n_neg_boxes: int = 0,
+    feature_layer: str = "avgpool",
 ) -> Tuple[List[Dict], List[float], Dict]:
     if not boxes_a:
         return [], [], {"n_input": 0, "n_kept": 0, "n_neg_boxes": n_neg_boxes, "polarity": 0, "polarity_info": {}}
-    feat_base = classifier.extract_feature(rgb_resized, "avgpool")
+    feat_base = classifier.extract_feature(rgb_resized, feature_layer)
     all_drifts = []
     for box in boxes_a:
         x1, y1, x2, y2 = box["x1"], box["y1"], box["x2"], box["y2"]
         occluded = occlude_median_fill(rgb_resized, x1, y1, x2, y2)
-        feat_occ = classifier.extract_feature(occluded, "avgpool")
+        feat_occ = classifier.extract_feature(occluded, feature_layer)
         dr = drift_score(feat_base, feat_occ, mode=drift_mode)
         box["drift_score"] = dr["drift_score"]
         box["cos_drift"] = dr["cos_drift"]
@@ -411,6 +416,7 @@ def patchcore_boxes_with_drift_filter(
     if n_neg_boxes > 0:
         neg_drifts = _sample_random_ref_drifts(
             rgb_resized, classifier, n_samples=n_neg_boxes, drift_mode=drift_mode,
+            feature_layer=feature_layer,
         )
     otsu_drifts = np.concatenate([all_drifts, neg_drifts]) if len(neg_drifts) > 0 else all_drifts
 
@@ -420,7 +426,8 @@ def patchcore_boxes_with_drift_filter(
     ref_median = 0.0
     if use_polarity_flip and len(otsu_drifts) >= 3:
         ref_drifts = _sample_random_ref_drifts(rgb_resized, classifier,
-                                                 n_samples=5, drift_mode=drift_mode)
+                                                 n_samples=5, drift_mode=drift_mode,
+                                                 feature_layer=feature_layer)
         if len(ref_drifts) >= 3:
             polarity_info = detect_drift_polarity(otsu_drifts, ref_drifts)
             polarity = polarity_info["polarity"]
@@ -505,6 +512,7 @@ def run_comparison(
     drift_mode: str = "l2",
     use_polarity_flip: bool = False,
     n_neg_boxes: int = 0,
+    feature_layer: str = "avgpool",
     yolo_weights: str = "",
     yolo_predictions: str = "",
 ):
@@ -651,6 +659,7 @@ def run_comparison(
                 use_triple_gate=use_triple_gate,
                 use_polarity_flip=use_polarity_flip,
                 n_neg_boxes=n_neg_boxes,
+                feature_layer=feature_layer,
                 otsu_var_ratio_threshold=0.3,
                 spatial_cluster_threshold=0.2,
                 verbose=verbose,
@@ -678,6 +687,7 @@ def run_comparison(
                 boxes_a, rgb_r, clf, drift_mode=drift_mode,
                 use_trimodal=use_trimodal, use_polarity_flip=use_polarity_flip,
                 n_neg_boxes=n_neg_boxes,
+                feature_layer=feature_layer,
             )
             tp_c, fp_c, fn_c, scores_c, labels_c = match_boxes_with_scores(
                 boxes_c, gt_boxes, IOU_THR, score_key="drift_score",
@@ -845,6 +855,7 @@ def run_comparison(
     lines.append(f"  Triple-gate: {'ON' if use_triple_gate else 'OFF'}")
     lines.append(f"  Polarity flip: {'ON' if use_polarity_flip else 'OFF'}")
     lines.append(f"  Neg boxes (ablation): {n_neg_boxes}")
+    lines.append(f"  Feature layer: {feature_layer}")
     lines.append(f"  Elapsed: {elapsed:.1f}s ({elapsed/len(images)*1000:.0f}ms/img)")
     lines.append("")
 
@@ -917,7 +928,7 @@ def run_comparison(
     report = "\n".join(lines)
     print(report)
 
-    suffix = f"_{drift_mode}_neg{n_neg_boxes}"
+    suffix = f"_{drift_mode}_neg{n_neg_boxes}_{feature_layer}"
     report_path = FROM / "score_out" / f"comparison_{defect_type}_pg{patchcore_percentile}{suffix}.txt"
     os.makedirs(report_path.parent, exist_ok=True)
     with open(report_path, "w", encoding="utf-8") as f:
@@ -980,6 +991,9 @@ if __name__ == "__main__":
                         help="Enable adaptive polarity detection for drift direction")
     parser.add_argument("--neg-boxes", type=int, default=0,
                         help="Number of random negative boxes to inject for Otsu reference (ablation)")
+    parser.add_argument("--feature-layer", default="avgpool",
+                        choices=["layer1", "layer2", "layer3", "layer4", "avgpool"],
+                        help="Feature layer for drift computation (default: avgpool)")
     parser.add_argument("--yolo-weights", type=str, default="",
                         help="YOLO weights path for direct inference (single model)")
     parser.add_argument("--yolo-predictions", type=str, default="",
@@ -998,6 +1012,7 @@ if __name__ == "__main__":
             drift_mode=args.drift_mode,
             use_polarity_flip=args.use_polarity_flip,
             n_neg_boxes=args.neg_boxes,
+            feature_layer=args.feature_layer,
             yolo_weights=args.yolo_weights,
             yolo_predictions=args.yolo_predictions,
         )
